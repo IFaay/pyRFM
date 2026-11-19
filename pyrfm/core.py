@@ -576,7 +576,7 @@ class RFCos(RFBase):
 
         for i in range(order.shape[0]):
             for _ in range(order[i]):
-                p_n *= (self.weights[[i], :] / self.radius[0, i])
+                p_n = p_n * (self.weights[[i], :] / self.radius[0, i])
 
         return p_n
 
@@ -700,7 +700,7 @@ class RFSin(RFBase):
 
         for i in range(order.shape[0]):
             for _ in range(order[i]):
-                p_n *= (self.weights[[i], :] / self.radius[0, i])
+                p_n = p_n * (self.weights[[i], :] / self.radius[0, i])
 
         return p_n
 
@@ -917,14 +917,14 @@ class PsiG(POUBase):
 
         # 默认值设置
         if mu is None:
-            mu = torch.zeros_like(center)
+            mu = torch.zeros_like(self.center)
         if sigma is None:
             # sigma = 0.5 使得在 x = ±1 处,高斯函数衰减到 exp(-4) ≈ 0.0183
             # 这样在标准化坐标 [-1, 1] 的边界处函数值接近0
-            sigma = torch.full_like(center, 0.5)
+            sigma = torch.full_like(self.center, 0.5)
 
-        self.mu = mu.to(dtype=self.dtype, device=self.device)
-        self.sigma = sigma.to(dtype=self.dtype, device=self.device)
+        self.mu = mu.to(dtype=self.dtype, device=self.device).reshape(1, -1)
+        self.sigma = sigma.to(dtype=self.dtype, device=self.device).reshape(1, -1)
 
     def set_func(self):
         # 高斯函数: exp(-((x-mu)/sigma)^2)
@@ -933,9 +933,8 @@ class PsiG(POUBase):
             z = (x - self.mu) / self.sigma
             return torch.exp(-z ** 2)
 
-        # 归一化函数,使其在支撑域内积分为1
         self.func = lambda x: torch.where(
-            torch.abs(x) < 1.2,  # 紧支撑在 [-1, 1]
+            torch.abs(x) < 1.2,  # 紧支撑在 [-1.2, 1.2]
             gaussian(x),
             torch.zeros_like(x)
         )
@@ -955,56 +954,45 @@ class PsiG(POUBase):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # 标准化坐标到 [-1, 1]
         x_normalized = (x - self.center) / self.radius
-        return self.func(x_normalized)
+        return self.func(x_normalized).prod(dim=-1, keepdim=True)
 
     def first_derivative(self, x: torch.Tensor, axis: int) -> torch.Tensor:
-        # 标准化坐标
-        x_normalized = (x[..., axis:axis + 1] - self.center[axis]) / self.radius[axis]
-        # 链式法则: d/dx = d/dx_norm * dx_norm/dx = d/dx_norm * (1/radius)
-        return self.d_func(x_normalized) / self.radius[axis]
+        order = [0] * self.center.shape[1]
+        order[axis] = 1
+        return self.higher_order_derivative(x, order)
 
     def second_derivative(self, x: torch.Tensor, axis1: int, axis2: int) -> torch.Tensor:
-        x_normalized = (x[..., axis1:axis1 + 1] - self.center[axis1]) / self.radius[axis1]
-
-        if axis1 == axis2:
-            # 同一轴的二阶导数
-            return self.d2_func(x_normalized) / (self.radius[axis1] ** 2)
-        else:
-            # 不同轴的混合偏导数 (高斯函数可分离)
-            x_norm1 = (x[..., axis1:axis1 + 1] - self.center[axis1]) / self.radius[axis1]
-            x_norm2 = (x[..., axis2:axis2 + 1] - self.center[axis2]) / self.radius[axis2]
-
-            return (self.d_func(x_norm1) / self.radius[axis1]) * \
-                (self.d_func(x_norm2) / self.radius[axis2])
+        order = [0] * self.center.shape[1]
+        order[axis1] += 1
+        order[axis2] += 1
+        return self.higher_order_derivative(x, order)
 
     def higher_order_derivative(self, x: torch.Tensor, order: Union[torch.Tensor, List]) -> torch.Tensor:
         """
         计算高阶导数
         order: 每个维度的导数阶数,例如 [2, 1, 0] 表示对第0维求2阶,第1维求1阶,第2维不求导
         """
-        if isinstance(order, list):
-            order = torch.tensor(order, dtype=torch.long, device=self.device)
+        if x.shape[-1] != self.center.shape[1]:
+            raise ValueError('Input dimension mismatch')
+        if len(order) != self.center.shape[1]:
+            raise ValueError('Order dimension mismatch')
 
-        result = torch.ones_like(x[..., 0:1])
+        x_normalized = (x - self.center) / self.radius
+        z = (x_normalized - self.mu) / self.sigma
+        gaussian_val = self.func(x_normalized)
+        scale = (self.sigma * self.radius).expand_as(self.center)
+        result = torch.ones_like(gaussian_val[..., :1])
 
-        for axis in range(len(order)):
-            n = order[axis].item()
-            if n == 0:
-                continue
-
-            x_normalized = (x[..., axis:axis + 1] - self.center[axis]) / self.radius[axis]
-            z = (x_normalized - self.mu) / self.sigma
-            gaussian_val = torch.exp(-z ** 2)
-
-            # 使用Hermite多项式计算高阶导数
-            # d^n/dx^n[exp(-z^2)] = (-1)^n / sigma^n * H_n(z) * exp(-z^2)
-            # 其中 H_n 是物理学家的Hermite多项式
-            hermite_val = self._hermite_polynomial(z, n)
-            deriv = ((-1) ** n) / (self.sigma ** n) * hermite_val * gaussian_val
-
-            result = result * deriv / (self.radius[axis] ** n)
+        for axis, n in enumerate(order):
+            n = int(n)
+            value = gaussian_val[..., [axis]]
+            if n > 0:
+                # Hermite 导数包含标准化坐标的链式法则因子。
+                hermite_val = self._hermite_polynomial(z[..., [axis]], n)
+                deriv = (-1) ** n * hermite_val * value / scale[:, [axis]] ** n
+                value = torch.where(torch.abs(x_normalized[..., [axis]]) < 1.2, deriv, 0.0)
+            result = result * value
 
         return result
 
@@ -1491,7 +1479,7 @@ class RFMBase(ABC):
                 raise ValueError("Input dimension mismatch.")
         b /= self.A_row_norm
         b_backup = b.clone().cpu()
-        b = torch.cat([b, torch.zeros((self.A.shape[0] - b.shape[0], 1), dtype=self.dtype, device=self.device)],
+        b = torch.cat([b, b.new_zeros((self.A.shape[0] - b.shape[0], b.shape[1]))],
                       dim=0) if with_damping else b
 
         # detect whether A is from a damped system
@@ -1549,8 +1537,9 @@ class RFMBase(ABC):
 
         self.W /= self.A_col_norm.T
 
+        # Split each right-hand side into consecutive output component blocks.
         n_out = int(self.W.numel() / (self.submodels.numel() * self.n_hidden))
-        self.W = self.W.view(n_out, -1).T
+        self.W = self.W.T.reshape(n_out, -1).T
 
         return self.W
 
@@ -1990,7 +1979,7 @@ class RFMBase(ABC):
             torch.where(
                 nonzero_mask,
                 d2c_i * inv1
-                - 2 * (dc_i_axis1 * dc_sum_axis2) * inv2
+                - (dc_i_axis1 * dc_sum_axis2 + dc_i_axis2 * dc_sum_axis1) * inv2
                 - c_i * d2c_sum * inv2
                 + 2 * c_i * dc_sum_axis1 * dc_sum_axis2 * inv3,
                 torch.zeros_like(d2c_i),
@@ -2561,7 +2550,7 @@ class STRFMBase(ABC):
                             use_sparse: bool = False) -> Tensor[
         torch.Tensor]:
         xt = self.validate_and_prepare_xt(x, t, xt)
-        axis = self.dim + axis if axis < 0 else axis
+        axis = self.dim + 1 + axis if axis < 0 else axis
         features_derivative = []
         pou_coefficients = self.pou_coefficients(xt=xt)
         pou_derivative = self.pou_derivative(xt=xt, axis=axis)
@@ -2601,7 +2590,7 @@ class STRFMBase(ABC):
                         features_derivative.append(
                             (x_submodel(xt[:, :-1]) * t_submodel(xt[:, [-1]]) * pou_axis).to_sparse()
                             + (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(
-                                xt[:, [-1], 0]) * pou_coefficient).to_sparse()
+                                xt[:, [-1]], 0) * pou_coefficient).to_sparse()
                         )
 
         return Tensor(features_derivative, shape=self.submodels.shape)
@@ -2614,9 +2603,9 @@ class STRFMBase(ABC):
                                    use_sparse: bool = False) -> Tensor[torch.Tensor]:
         xt = self.validate_and_prepare_xt(x, t, xt)
         if axis1 < 0:
-            axis1 = self.dim + axis1
+            axis1 = self.dim + 1 + axis1
         if axis2 < 0:
-            axis2 = self.dim + axis2
+            axis2 = self.dim + 1 + axis2
         if axis1 > axis2:
             axis1, axis2 = axis2, axis1
 
@@ -2669,28 +2658,23 @@ class STRFMBase(ABC):
                                 xt[:, [-1]]) * pou_first_axis1).to_sparse()
                         )
                 elif axis2 == self.dim:
-                    axis2 = 0
                     if axis1 == self.dim:
-                        axis1 = 0
                         if not use_sparse:
                             features_second_derivative.append(
                                 x_submodel(xt[:, :-1]) * t_submodel(xt[:, [-1]]) * pou_second +
-                                x_submodel(xt[:, :-1]) * t_submodel.second_derivative(xt[:, [-1]], axis1,
-                                                                                      axis2) * pou_coefficient +
-                                x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                     axis1) * pou_first_axis2 +
-                                x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                     axis2) * pou_first_axis1
+                                x_submodel(xt[:, :-1]) * t_submodel.second_derivative(xt[:, [-1]], 0, 0) * pou_coefficient +
+                                x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]], 0) * pou_first_axis2 +
+                                x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]], 0) * pou_first_axis1
                             )
                         else:
                             features_second_derivative.append(
                                 (x_submodel(xt[:, :-1]) * t_submodel(xt[:, [-1]]) * pou_second).to_sparse() +
-                                (x_submodel(xt[:, :-1]) * t_submodel.second_derivative(xt[:, [-1]], axis1,
-                                                                                       axis2) * pou_coefficient).to_sparse() +
-                                (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                      axis1) * pou_first_axis2).to_sparse() +
-                                (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                      axis2) * pou_first_axis1).to_sparse()
+                                (x_submodel(xt[:, :-1]) * t_submodel.second_derivative(
+                                    xt[:, [-1]], 0, 0) * pou_coefficient).to_sparse() +
+                                (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(
+                                    xt[:, [-1]], 0) * pou_first_axis2).to_sparse() +
+                                (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(
+                                    xt[:, [-1]], 0) * pou_first_axis1).to_sparse()
                             )
 
                     else:
@@ -2698,21 +2682,21 @@ class STRFMBase(ABC):
                             features_second_derivative.append(
                                 x_submodel(xt[:, :-1]) * t_submodel(xt[:, [-1]]) * pou_second +
                                 x_submodel.first_derivative(xt[:, :-1], axis1) * t_submodel.first_derivative(
-                                    xt[:, [-1]], axis2) * pou_coefficient +
+                                    xt[:, [-1]], 0) * pou_coefficient +
                                 x_submodel.first_derivative(xt[:, :-1], axis1) * t_submodel(
                                     xt[:, [-1]]) * pou_first_axis2 +
                                 x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                     axis2) * pou_first_axis1
+                                                                                     0) * pou_first_axis1
                             )
                         else:
                             features_second_derivative.append(
                                 (x_submodel(xt[:, :-1]) * t_submodel(xt[:, [-1]]) * pou_second).to_sparse() +
                                 (x_submodel.first_derivative(xt[:, :-1], axis1) * t_submodel.first_derivative(
-                                    xt[:, [-1]], axis2) * pou_coefficient).to_sparse() +
+                                    xt[:, [-1]], 0) * pou_coefficient).to_sparse() +
                                 (x_submodel.first_derivative(xt[:, :-1], axis1) * t_submodel(
                                     xt[:, [-1]]) * pou_first_axis2).to_sparse() +
                                 (x_submodel(xt[:, :-1]) * t_submodel.first_derivative(xt[:, [-1]],
-                                                                                      axis2) * pou_first_axis1).to_sparse()
+                                                                                      0) * pou_first_axis1).to_sparse()
                             )
 
                 else:
@@ -2952,7 +2936,7 @@ class STRFMBase(ABC):
             torch.where(
                 nonzero_mask,
                 d2c_i * inv1
-                - 2 * (dc_i_axis1 * dc_sum_axis2) * inv2
+                - (dc_i_axis1 * dc_sum_axis2 + dc_i_axis2 * dc_sum_axis1) * inv2
                 - c_i * d2c_sum * inv2
                 + 2 * c_i * dc_sum_axis1 * dc_sum_axis2 * inv3,
                 torch.zeros_like(d2c_i),

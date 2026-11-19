@@ -84,7 +84,7 @@ class RungeKutta:
         Returns
         -------
         K : List[torch.Tensor]
-            List of stage derivatives k_i.
+            List of stage derivatives k_i, including the endpoint derivative for embedded formulas.
         u : torch.Tensor
             Updated solution after one RK step.
 
@@ -113,6 +113,10 @@ class RungeKutta:
             K.append(func(rk_model, x, t_s))
 
         u = u0 + dt * sum(self.B[j] * K[j] for j in range(self.n_stages))
+        if self.E is not NotImplemented and len(self.E) == self.n_stages + 1:
+            rk_model.solve(u, verbose=False)
+            K.append(func(rk_model, x, t + dt))
+
         return K, u
 
 
