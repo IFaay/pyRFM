@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.abspath('../../'))
 project = 'pyRFM'
 copyright = '2025, Yifei Sun'
 author = 'Yifei Sun'
-release = '0.1.2'
+release = '0.4.4'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration

@@ -60,3 +60,8 @@ Applications,” Journal on Numerical Methods and Computer Applications, vol. 47
   doi = {10.12288/szjs.j2025-1045},
 }
 ```
+
+## License
+
+pyRFM is distributed under the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/IFaay/pyRFM/blob/master/LICENSE).
+Section 2 excludes Anthropic and related parties from the license grant.

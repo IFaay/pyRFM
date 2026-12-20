@@ -5,13 +5,15 @@ ROOT = Path(__file__).parent
 
 setup(
     name="pyrfm",
-    version="0.4.3",
+    version="0.4.4",
     description="Random Feature Method (RFM) tools in Python",
     long_description=(ROOT / "README.md").read_text(encoding="utf-8"),
     long_description_content_type="text/markdown",
     author="Yifei Sun",
     author_email="yfsun99@stu.suda.edu.cn",
     url="https://ifaay.github.io",
+    license_expression="LicenseRef-MITNC-1.0",
+    license_files=["LICENSE"],
     packages=find_packages(exclude=["tests*", "docs*"]),
     python_requires=">=3.10",
     install_requires=[
@@ -23,7 +25,6 @@ setup(
     ],
     classifiers=[
         "Programming Language :: Python :: 3",
-        "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
     ],
 )
